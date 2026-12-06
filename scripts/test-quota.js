@@ -11,7 +11,13 @@ const T0 = todayISO();
 const D = (n) => { const d = new Date(`${T0}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const bookingPage = ({ quotas, account = null }) => `<!doctype html><meta charset="utf-8"><body>
   <div id="w"><input placeholder="เลือกวันเข้าพื้นที่"></div>
+  <div class="el-select" id="slot"><input placeholder="เลือกเวลา"></div>
+  <div class="el-select" id="veh"><input placeholder="เลือกประเภทยานพาหนะ"></div><input placeholder="เลขทะเบียน">
   <script>
+    // el-select ปลอม (รอบเวลา/รถ) — โควต้าเช็คคู่กับขั้นนี้ แล้วรอผลก่อนกรอกผู้เดินทาง
+    const sel = (label) => ({ options: [{ currentLabel: label }], value: '', handleOptionSelect(o) { this.value = o.currentLabel; } });
+    document.getElementById('slot').__vue__ = sel('08:00 - 11:45');
+    document.getElementById('veh').__vue__ = sel('รถยนต์ 4 ล้อ');
     const Q = ${JSON.stringify(quotas)};
     const formVm = { quotaRemaining: 0, nationalData: { board_token: 'tok', quota: ${account === null ? 'null' : `'${account}'`} },
       listDateAvailable: ${JSON.stringify([0, 1, 2, 3, 4, 5, 6, 7].map(D))},
@@ -64,9 +70,9 @@ const params = (n, extra = {}) => ({ date: T0, timeSlot: '08:00 - 11:45', vehicl
   e = await run({ quotas: { [D(2)]: 1, [D(3)]: 100 } }, params(2, { date: D(2), quotaMoved: true }));
   check(e && e.quota && e.quota.auto === true && e.quota.found === D(3), `หาวันต่อ found=${D(3)}`);
 
-  console.log('== 1F) โควต้าพอ → ไม่ใช่ error โควต้า (ไปพังที่รอบเวลาของหน้าปลอมตามปกติ)');
+  console.log('== 1F) โควต้าพอ → ไม่ใช่ error โควต้า (ผ่านรอบ+รถ ไปติดช่องผู้เดินทางที่หน้าปลอมไม่มี)');
   e = await run({ quotas: { [D(0)]: 4 } }, params(4));
-  check(e && !e.quota && /รอบเวลา/.test(e.message), 'ผ่านด่านโควต้า ไปติดเลือกรอบเวลา');
+  check(e && !e.quota, 'ผ่านด่านโควต้า (ไปติดขั้นผู้เดินทางของหน้าปลอมตามปกติ)'); console.log('     ', e && e.message.split('\n')[0]);
 
   if (shotBak) fs.writeFileSync(shot, shotBak); else if (fs.existsSync(shot)) fs.unlinkSync(shot);
 

@@ -409,12 +409,10 @@ async function fillBooking(page, params, opts = {}) {
   const prog = (data) => { try { onProgress?.(data); } catch {} };
 
   try {
-    // 2.5) โควต้าต่อวัน — แท็บ warm เลือกวันไว้นานแล้ว ถามสดก่อนกรอก · ไม่พอ = หยุดก่อนกรอก (log 6/12/69 พลาด 6 ครั้งที่ "เพิ่มผู้เดินทาง")
+    // 2.5) โควต้าต่อวัน — แท็บ warm เลือกวันไว้นานแล้ว ถามสด (log 6/12/69 พลาด 6 ครั้งที่ "เพิ่มผู้เดินทาง")
+    //      ยิงคู่กับเลือกรอบ+รถ (DNP จริง ~0.5 วิ/ครั้ง วัด 7/12/69) แล้วค่อยรอผลก่อนกรอกผู้เดินทาง → ไม่เพิ่มเวลา
     const need = (params.travelers || []).reduce((s, t) => s + (t.count || 0), 0);
-    if (params.date) {
-      const plan = await T('quota', '', () => quotaPlan(page, params.date, need, false));
-      if (plan && plan.short) throw await quotaError(page, params, need, plan);
-    }
+    const quotaP = params.date ? quotaPlan(page, params.date, need, false) : Promise.resolve(null);
 
     // 3) เลือกเวลา
     prog({ stage: 'time' });
@@ -451,6 +449,9 @@ async function fillBooking(page, params, opts = {}) {
         await plateInput.press('Tab');
       });
     }
+
+    const plan = await T('quota', '', () => quotaP);
+    if (plan && plan.short) throw await quotaError(page, params, need, plan);
 
     // 5) ผู้เดินทาง — กระจายเป็นรายคน
     const flat = [];
