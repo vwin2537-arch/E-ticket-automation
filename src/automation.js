@@ -277,6 +277,72 @@ async function readTimeSlots(page) {
   }
 }
 
+// ===== โควต้าต่อวันของ DNP (อ่านโค้ดหน้าจอง DNP 6/12/69 — ละเอียดใน dnp-eticket-mobile docs/notes/form-fill.md) =====
+// เลือกวัน → DNP ดึง quota-remaining เก็บใน vm.quotaRemaining ("เหลืออีก N คน") · กลุ่มเกิน N = ไม่เพิ่มแถว/ไม่ไปต่อ
+// เรียก method getQuotaRemaining ของหน้าเอง (token ของหน้า) ส่งวันที่อื่นเข้าไป — ไม่แตะฟอร์ม · ตรรกะเดียวกับแอปมือถือ
+// คืน { short: 'account'|'day'|null, account, left, found, unknown } หรือ null (อ่านไม่ได้ = ไม่ขวาง ให้ DNP ตัดสินเอง)
+async function quotaPlan(page, base, need, search) {
+  return page.evaluate(async ({ base, need, search }) => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const toNum = (v) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
+    let n = document.querySelector('input[placeholder="เลือกวันเข้าพื้นที่"]');
+    while (n && !n.__vue__) n = n.parentElement;
+    let vm = n && n.__vue__;
+    while (vm && !('quotaRemaining' in vm && vm.nationalData)) vm = vm.$parent;
+    if (!vm) return null;
+    const fn = vm.$options && vm.$options.methods && vm.$options.methods.getQuotaRemaining;
+    const quotaOf = async (iso) => {
+      if (!fn) return null;
+      const ctx = { nationalData: vm.nationalData, ticketForm: { dateOfEntryData: iso }, quotaRemaining: null };
+      try { await Promise.race([fn.call(ctx), sleep(5000)]); } catch (e) {}
+      return toNum(ctx.quotaRemaining);
+    };
+    const account = toNum(vm.nationalData.quota); // "โควต้าคงเหลือ N คน/เดือน" (localStorage คู่กับข้อมูลอุทยาน — ยังไม่รู้ว่าของบัญชีหรืออุทยาน)
+    const left = await quotaOf(base);
+    const plan = { account, left, found: null, unknown: false,
+      short: account !== null && need > account ? 'account' : (left !== null && need > left ? 'day' : null) };
+    if (search) {
+      const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const avail = Array.isArray(vm.listDateAvailable) ? vm.listDateAvailable.filter((d) => d > base).sort() : [];
+      const days = avail.length ? avail.slice(0, 7) : [1, 2, 3, 4, 5, 6, 7].map((i) => {
+        const d = new Date(`${base}T12:00:00`); d.setDate(d.getDate() + i); return iso(d);
+      });
+      const qs = await Promise.all(days.map(quotaOf));
+      const i = qs.findIndex((q) => q !== null && q >= need);
+      if (i >= 0) plan.found = days[i];
+      else if (qs.every((q) => q === null) && days.length) { plan.found = days[0]; plan.unknown = true; }
+    }
+    return plan;
+  }, { base, need, search }).catch(() => null);
+}
+
+// แจ้งเตือนโควต้าของ DNP (มุมขวาบน .el-notification) — ตัวสำรองเมื่อโควต้าหมดระหว่างกรอก
+const quotaNotified = (page) => page.evaluate(() => [...document.querySelectorAll('.el-notification')]
+  .some((n) => /โควต้า/.test(n.textContent))).catch(() => false);
+
+// โควต้าไม่พอ → error ที่หน้ากากเอาไปเด้งถามเลื่อนวัน (err.quota) · ข้อความขึ้นต้น "โควต้าไม่พอ" ให้ตัวตรวจ 19:00 แยกนับ
+// วันนี้/วันที่ระบบเลือกให้ (quotaMoved) → หาวันถัดไปที่ว่างพอใส่ found ด้วย (พี่วินสั่ง 6/12/69) · วันที่ จนท.เลือกเอง = แจ้งเฉยๆ
+async function quotaError(page, params, need, plan) {
+  const auto = params.date === todayISO() || !!params.quotaMoved;
+  const q = { ...plan, need, date: params.date, auto };
+  let msg;
+  if (q.short === 'account') {
+    msg = `โควต้าไม่พอ — "โควต้าคงเหลือ ${q.account} คน/เดือน" ใน DNP ไม่พอสำหรับกลุ่ม ${need} คน — แจ้งหัวหน้านะคะ`;
+  } else if (!auto) {
+    msg = `โควต้าไม่พอ — วันที่ ${params.date} เหลือ ${q.left === null ? '?' : q.left} คน ไม่พอสำหรับกลุ่ม ${need} คน — เลือกวันอื่นนะคะ`;
+  } else {
+    const s = (await quotaPlan(page, params.date, need, true)) || {};
+    if (s.left !== null && s.left !== undefined) q.left = s.left;
+    q.found = s.found || null; q.unknown = !!s.unknown;
+    msg = q.found
+      ? `โควต้าไม่พอ — วันที่ ${params.date} เหลือ ${q.left === null ? '?' : q.left} คน (กลุ่มนี้ ${need} คน) วันที่ใกล้สุดที่ว่างพอ ${q.found}`
+      : `โควต้าไม่พอ — เต็มทุกวันใน 7 วันข้างหน้า (วันที่ ${params.date} เหลือ ${q.left === null ? '?' : q.left} คน · กลุ่มนี้ ${need} คน) — แจ้งหัวหน้าเรื่องขอขยายโควต้านะคะ`;
+  }
+  const err = new Error(msg);
+  err.quota = q;
+  return err;
+}
+
 /**
  * warmTab(date, opts) — Phase A "อุ่นเครื่อง": เปิด browser → คลิกการ์ด → เลือกวัน
  * คืน { browser, context, page, date, warmedAt } พร้อมให้ fillBooking กรอกต่อ (ซ่อนนอกจอ)
@@ -343,6 +409,13 @@ async function fillBooking(page, params, opts = {}) {
   const prog = (data) => { try { onProgress?.(data); } catch {} };
 
   try {
+    // 2.5) โควต้าต่อวัน — แท็บ warm เลือกวันไว้นานแล้ว ถามสดก่อนกรอก · ไม่พอ = หยุดก่อนกรอก (log 6/12/69 พลาด 6 ครั้งที่ "เพิ่มผู้เดินทาง")
+    const need = (params.travelers || []).reduce((s, t) => s + (t.count || 0), 0);
+    if (params.date) {
+      const plan = await T('quota', '', () => quotaPlan(page, params.date, need, false));
+      if (plan && plan.short) throw await quotaError(page, params, need, plan);
+    }
+
     // 3) เลือกเวลา
     prog({ stage: 'time' });
     log(`Selecting time slot ${params.timeSlot}...`);
@@ -421,7 +494,12 @@ async function fillBooking(page, params, opts = {}) {
           await page.getByRole('button', { name: 'เพิ่มผู้เดินทาง' }).click();
           const tAdd = Date.now();
           // รอช่องคนใหม่ render (auto-wait) + รอพ้นจังหวะ DNP ล้างค่า row ใหม่ (~1.53 วิหลังกด)
-          await page.locator('input[placeholder="ประเภทผู้เดินทาง"]').nth(i).waitFor({ state: 'visible', timeout: 3000 });
+          // แถวไม่ขึ้นเพราะ DNP แจ้งโควต้าไม่พอ (โควต้าหมดระหว่างกรอก) → เด้งถามเลื่อนวันแทน error locator
+          await page.locator('input[placeholder="ประเภทผู้เดินทาง"]').nth(i).waitFor({ state: 'visible', timeout: 3000 })
+            .catch(async (e) => {
+              if (await quotaNotified(page)) throw await quotaError(page, params, need, { short: 'day', account: null, left: null });
+              throw e;
+            });
           await page.waitForTimeout(Math.max(0, ROW_SETTLE_MS - (Date.now() - tAdd)));
         });
       }
@@ -451,15 +529,18 @@ async function fillBooking(page, params, opts = {}) {
     await page.getByRole('button', { name: 'ต่อไป' }).click();
     // รอจน "หน้าสรุป" พร้อมจริง — poll ปุ่ม "เช็คเอาท์" (มีเฉพาะหน้าสรุปตอนพร้อมจ่าย) แทน fixed 3วิ
     // selector มาจาก shot-summary.png จริง. timeout 8วิ + catch = ถ้า DNP เปลี่ยน UI ก็ยังถ่ายภาพต่อ ไม่พัง
-    await page.getByRole('button', { name: /เช็คเอาท์/ })
-      .waitFor({ state: 'visible', timeout: 8000 })
-      .catch(() => log('Summary checkout button not detected in 8s; capturing anyway.'));
+    const reached = await page.getByRole('button', { name: /เช็คเอาท์/ })
+      .waitFor({ state: 'visible', timeout: 8000 }).then(() => true)
+      .catch(() => { log('Summary checkout button not detected in 8s; capturing anyway.'); return false; });
+    // DNP เช็คโควต้าซ้ำตอนกด "ต่อไป" — ไม่ไปหน้าสรุปเพราะโควต้า = เด้งถามเลื่อนวัน
+    if (!reached && await quotaNotified(page)) throw await quotaError(page, params, need, { short: 'day', account: null, left: null });
     await revealWindow(page); // เด้งหน้าต่างขึ้นมาให้พี่วินตรวจ+จ่าย (ก่อนถ่ายภาพ)
     await page.screenshot({ path: SHOT('shot-summary.png'), fullPage: true });
     log('Reached summary page (shot-summary.png). Please review and pay.');
 
     return { ok: true, total, screenshot: SHOT('shot-summary.png') };
   } catch (err) {
+    if (err.quota) throw err; // โควต้าไม่พอ — หน้ากากเด้ง popup เอง ห้ามดึงหน้าต่าง DNP ขึ้นมาบัง
     await revealWindow(page).catch(() => {}); // เกิดข้อผิดพลาด — เด้งหน้าต่างให้พี่วินเห็นสถานะ
     await page.screenshot({ path: SHOT('shot-error.png'), fullPage: true }).catch(() => {});
     err.screenshot = SHOT('shot-error.png');

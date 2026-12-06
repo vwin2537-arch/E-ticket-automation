@@ -272,6 +272,7 @@ let lastSlotSig = '';      // ลายเซ็นรอบเวลาล่�
 // gate ปุ่มจอง #go — มี 2 เงื่อนไขคุมพร้อมกัน (login + วันนี้ปิด) ต้องรวมจุดเดียว ไม่งั้นเขียนทับกัน
 let loginOK = null;        // true=เข้าระบบ / false=ออกแล้ว / null=ยังไม่รู้ (เช็กไม่ได้→ปล่อยจอง)
 let todayClosed = false;   // วันที่เลือก=วันนี้ + DNP ปิดทุกรอบ → ห้ามจองวันนี้
+let quotaMovedNext = false; // ใบถัดไปมาจาก popup โควต้าไม่พอ (จนท.ยืนยันเลื่อนวันแล้ว) → server ไม่ถามซ้ำแบบ "เลือกวันเอง"
 function syncGoButton() {
   if ($('overlay').classList.contains('show')) return; // กำลังกรอกอยู่ ไม่แตะ
   $('go').disabled = todayClosed || loginOK === false;
@@ -561,6 +562,8 @@ $('go').onclick = async () => {
   startProgress();
   msg.style.display = 'none';
   const t0 = Date.now(); // ไว้เช็กว่า progress ที่ poll เจอเป็นงานใบนี้จริง (ไม่ใช่ค้างจากใบก่อน)
+  const movedThis = quotaMovedNext; quotaMovedNext = false;
+  let askQuota = null;
   try {
     let d;
     try {
@@ -570,6 +573,7 @@ $('go').onclick = async () => {
           date: $('date').value, timeSlot: $('time').value,
           vehicles: collectVehicles(),
           travelers, dryRun: $('dryRun').checked,
+          quotaMoved: movedThis || undefined,
         }),
       });
       d = await r.json();
@@ -580,6 +584,11 @@ $('go').onclick = async () => {
     }
     msg.className = d.ok ? 'ok' : 'err';
     msg.textContent = d.ok ? '✅ ' + d.message : '❌ ' + d.error;
+    // โควต้าไม่พอ + เจอวันที่ว่างพอ → เด้งถามเลื่อนวัน (หลังปิด overlay)
+    if (!d.ok && d.quota && d.quota.auto && d.quota.found) {
+      askQuota = d.quota;
+      msg.textContent = '⚠️ โควต้าไม่พอ — เลือกวันใหม่ในหน้าต่างที่เด้งขึ้นนะคะ';
+    }
   } catch (e) {
     msg.className = 'err'; msg.textContent = '❌ เชื่อมต่อ server ไม่ได้: ' + e.message;
   } finally {
@@ -587,8 +596,54 @@ $('go').onclick = async () => {
     await new Promise((r) => setTimeout(r, 450)); // ให้เห็น 100% สักนิดก่อนปิด
     $('overlay').classList.remove('show');
     $('go').disabled = false; $('go').textContent = '✓ ยืนยัน — ให้มุกกรอกให้';
+    // ใบที่เลื่อนวันจาก popup จบแล้ว → แผงกลับวันนี้ (ใบต่อไปต้องลองวันนี้ก่อนเสมอ — โควต้าอาจคืน/กรมขยายแล้ว)
+    if (movedThis) { $('date').value = localISO(new Date()); dateTouched = false; rebuildTimeSlots(); renderWarm(); }
+    if (askQuota) askQuotaMove(askQuota);
   }
 };
+
+// popup "โควต้าไม่พอ → จองวันที่ว่างพอไหม" (พี่วินสั่ง 6/12/69 · เหมือนแอปมือถือ) — ยืนยัน = รอบเช้าเสมอ แล้วกรอกต่อให้เลย
+const TH_MON = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const thDate = (iso) => `${+iso.slice(8)} ${TH_MON[+iso.slice(5, 7) - 1]}`;
+function askQuotaMove(q) {
+  if ($('quotaAsk')) return;
+  const today = localISO(new Date());
+  const tmr = (() => { const d = new Date(); d.setDate(d.getDate() + 1); return localISO(d); })();
+  const day = q.date === today ? 'วันนี้' : `วันที่ ${thDate(q.date)}`;
+  const box = document.createElement('div');
+  box.id = 'quotaAsk';
+  box.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center';
+  box.innerHTML = `<div style="background:#fff;border-radius:16px;padding:24px 22px;width:420px;max-width:90vw;text-align:center;color:#222">
+    <div style="font-size:22px;font-weight:800;color:#c0392b">⚠️ โควต้า${day}ไม่พอ</div>
+    <div style="font-size:17px;margin:14px 0 6px">${day}เหลือ ${q.left === null ? '?' : q.left} คน · กลุ่มนี้ ${q.need} คน<br>
+      ${q.unknown ? 'วันถัดไปที่เปิดจอง (ยังเช็คที่ว่างไม่ได้)' : 'วันที่ใกล้สุดที่ว่างพอ'}</div>
+    <div style="font-size:21px;font-weight:800;background:#fff3e0;border-radius:10px;padding:10px">${q.found === tmr ? 'พรุ่งนี้ ' : ''}${thDate(q.found)} · ช่วงเช้า<br>
+      <span style="font-size:16px;font-weight:600">${CFG.timeSlots[0]}</span></div>
+    <div style="font-size:17px;margin:14px 0">ยืนยันการจองหรือไม่?</div>
+    <div style="display:flex;gap:10px">
+      <button type="button" id="quotaNo" style="flex:1;padding:14px;font-size:17px;border:1px solid #999;background:#fff;border-radius:10px;cursor:pointer">ยกเลิก</button>
+      <button type="button" id="quotaYes" style="flex:1;padding:14px;font-size:17px;font-weight:700;border:none;background:#d9822b;color:#fff;border-radius:10px;cursor:pointer">ยืนยัน จอง ${thDate(q.found)}</button>
+    </div></div>`;
+  document.body.appendChild(box);
+  $('quotaNo').onclick = () => {
+    box.remove();
+    $('msg').className = 'err'; $('msg').textContent = `❌ ไม่ได้จอง — โควต้า${day}ไม่พอค่ะ`;
+  };
+  $('quotaYes').onclick = () => {
+    box.remove();
+    $('date').value = q.found;
+    dateTouched = true;        // จนท.ยืนยันวันเอง → pollWarm ไม่ snap กลับวันนี้
+    rebuildTimeSlots();
+    renderWarm();
+    $('time').value = CFG.timeSlots[0];
+    quotaMovedNext = true;
+    if ($('go').disabled) { // เช่น login ยังไม่เขียว — ตั้งค่าให้แล้ว ให้ จนท.กดเอง
+      $('msg').className = 'err'; $('msg').textContent = `ตั้งวัน ${thDate(q.found)} รอบเช้าให้แล้ว — กดยืนยันได้เลยค่ะ`;
+      return;
+    }
+    $('go').click();
+  };
+}
 
 // ===== ขนาดกระดาษใบเสร็จ — ถามครั้งเดียวตอนเปิดระบบ (server เก็บค่าจน start ใหม่) =====
 function reflectPaper(w) { $('paperLabel').textContent = w + 'mm'; }

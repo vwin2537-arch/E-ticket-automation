@@ -86,7 +86,7 @@ function logUsage(params, meta = {}) {
       meta.durationSec ?? '',
       meta.dryRun ? 'ทดสอบ' : 'จริง',
       meta.ok ? 'สำเร็จ' : 'ล้มเหลว',
-      meta.error || '',
+      meta.error || (params.quotaMoved ? 'โควต้าไม่พอ→เลื่อนวัน' : ''), // ใบที่ จนท.ยืนยันเลื่อนวันจาก popup โควต้า
       tb.thai,
       tb.foreign,
       tb.detail,

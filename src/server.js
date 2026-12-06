@@ -158,11 +158,16 @@ app.post('/api/book', async (req, res) => {
     Object.assign(progress, { done: true, result: { ok: true, total: r.total, message: msg } });
     res.json({ ok: true, total: r.total, message: msg });
   } catch (e) {
-    logUsage(params, { durationSec: elapsed(), ok: false, error: e.message, dryRun: !!dryRun });
-    Object.assign(progress, { done: true, result: { ok: false, error: e.message } });
-    res.json({ ok: false, error: e.message });
-    // ปิดแท็บที่กรอกค้างครึ่งทาง ใน 1 นาที (ให้ดู error ก่อน) — ใบเก่าในคิวยังคงไว้ครบ
-    if (tab?.browser) setTimeout(() => tab.browser.close().catch(() => {}), 60000);
+    // โควต้าไม่พอ: log อังกฤษ 1 บรรทัด (ตัวตรวจ 19:00 นับ "Quota short") · หน้ากากจะเด้งถาม = ยังไม่จด usage (เหมือนแอปมือถือ)
+    const q = e.quota;
+    if (q) console.log(`Quota short: date=${q.date} left=${q.left} monthly=${q.account} need=${q.need} found=${q.found} auto=${q.auto}`);
+    if (!(q && q.auto && q.found)) logUsage(params, { durationSec: elapsed(), ok: false, error: e.message, dryRun: !!dryRun });
+    // quota = โควต้าไม่พอ (+ found วันที่ว่างพอ) → หน้ากากเด้งถามเลื่อนวัน
+    const result = { ok: false, error: e.message, ...(e.quota ? { quota: e.quota } : {}) };
+    Object.assign(progress, { done: true, result });
+    res.json(result);
+    // ปิดแท็บที่กรอกค้างครึ่งทาง ใน 1 นาที (ให้ดู error ก่อน) — ใบเก่าในคิวยังคงไว้ครบ · โควต้าไม่พอ = ปิดเลย (ไม่มีอะไรให้ดู)
+    if (tab?.browser) setTimeout(() => tab.browser.close().catch(() => {}), e.quota ? 0 : 60000);
   } finally {
     running = false;
     // เขียน timing ท้ายสุด (ครอบทั้งสำเร็จ/พลาด) — total นับจาก params เผื่อ fail กลางคัน
