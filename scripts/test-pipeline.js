@@ -31,7 +31,14 @@ function makeTab(label) {
 // patch ก่อน require server (server destructure fillBooking/checkLogin ตอน require — ต้องทันก่อน)
 pool.init = () => {};                                  // อย่า warm จริง (กันเปิด browser)
 pool.acquire = async () => makeTab(`tab#${tabs.length + 1}`);
-automation.fillBooking = async () => ({ ok: true, total: 2 }); // จำลองกรอกสำเร็จ ไม่แตะ DNP
+let fillPlan = []; // คิว error ของการกรอกครั้งถัดๆ ไป (ว่าง = สำเร็จ) · fillCalls = เรียกแบบทางเดิม (slow) ไหม
+const fillCalls = [];
+automation.fillBooking = async (page, params, opts) => { // จำลองกรอก ไม่แตะ DNP
+  fillCalls.push(!!opts.slow);
+  const e = fillPlan.shift();
+  if (e) throw Object.assign(new Error(e.message), e);
+  return { ok: true, total: 2 };
+};
 automation.checkLogin = async () => true;
 logger.logUsage = () => {};                            // กันเขียน usage.csv จริง
 
@@ -114,6 +121,21 @@ const check = (name, cond, extra = '') => {
   // ใบจริงที่ยังอยู่ในคิว = index 1,2 (tab#2,#3) + index 3 (tab#4 ใบใหม่จาก [4]) — ห้ามโดนปิดจาก dryRun
   check('ใบจริงในคิวยังไม่โดนปิดจาก dryRun', tabs.slice(1, 4).every((t) => !t.closed),
     tabs.slice(1, 4).map((t) => `${t.label}:${t.closed}`).join(' '));
+
+  console.log('\n[ทางด่วน] สะดุด → แท็บใหม่ + ทางเดิม 1 รอบ');
+  tabs.forEach((t) => { t.windowClosed = true; }); // เคลียร์คิว
+  fillCalls.length = 0; let n0 = tabs.length;
+  fillPlan = [{ message: 'fast broke', fastRetry: true }];
+  const f1 = await book();
+  check('ลูกค้าได้ใบ (สำเร็จรอบสอง)', f1.ok, JSON.stringify(f1));
+  check('รอบแรกทางด่วน รอบสองทางเดิม', JSON.stringify(fillCalls) === '[false,true]', JSON.stringify(fillCalls));
+  check('แท็บที่ค้างถูกปิด ใบที่สำเร็จยังเปิด', tabs.length === n0 + 2 && tabs[n0].closed && !tabs[n0 + 1].closed);
+  fillCalls.length = 0; n0 = tabs.length;
+  fillPlan = [{ message: 'fast broke', fastRetry: true }, { message: 'ยอดหน้าสรุปไม่ตรงกับที่สั่ง', mismatch: true }];
+  const f2 = await book();
+  await new Promise((r) => setTimeout(r, 50));
+  check('พลาดทั้ง 2 รอบ = ฟ้อง error ไม่วนต่อ', !f2.ok && fillCalls.length === 2 && /ยอดหน้าสรุปไม่ตรง/.test(f2.error), JSON.stringify(f2));
+  check('ยอดผิด = ปิดหน้าต่างทันที (กันเผลอจ่าย)', tabs[n0 + 1].closed);
 
   console.log(`\n=== ${pass} ผ่าน / ${fail} ไม่ผ่าน ===`);
   process.exit(fail === 0 ? 0 : 1);

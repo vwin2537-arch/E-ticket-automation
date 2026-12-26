@@ -139,9 +139,19 @@ app.post('/api/book', async (req, res) => {
     tab = await pool.acquire(params.date, console.log); // หยิบแท็บ warm (หรือ warm สดถ้าไม่มี)
     timing.mark('acquire', Date.now() - acqStart, ''); // warm hit = ~0, cold (pool ว่าง) = ~6000ms
     onProgress({ stage: 'fill' }); // acquire เสร็จ (cold อาจกิน ~7วิ) — รีเซ็ต watchdog ก่อนเริ่มกรอก
-    const r = await withStallGuard(
-      fillBooking(tab.page, params, { dryRun: !!dryRun, timing, onProgress }),
+    const fill = (slow) => withStallGuard(
+      fillBooking(tab.page, params, { dryRun: !!dryRun, timing, onProgress, slow }),
       BOOK_STALL_MS, progress);
+    const r = await fill(false).catch(async (e) => {
+      if (!e.fastRetry) throw e;
+      // ทางด่วนสะดุด → ทิ้งแท็บนี้ เปิดแท็บใหม่กรอกด้วยทางเดิม 1 รอบ (คำว่า failed ให้ตัวตรวจ 19:00 ยกขึ้นรายงาน)
+      console.log(`Fast fill failed, retrying slow path (${e.mismatch ? 'summary mismatch' : e.message})`);
+      tab.browser.close().catch(() => {});
+      tab = null;
+      tab = await pool.acquire(params.date, console.log);
+      onProgress({ stage: 'fill' });
+      return fill(true);
+    });
     // สำเร็จ — ใบใหม่ขึ้นจอแล้ว
     //  ทดสอบ: ปิดใบทดสอบเก่าทันที (ไม่เข้าคิว ไม่สะสม)
     //  จริง: ดักไว้ในคิว ไม่ปิดใบเก่า — จนท.กรอกใบถัดไปได้เลยระหว่างคนแรกจ่าย (#5)
@@ -167,7 +177,7 @@ app.post('/api/book', async (req, res) => {
     Object.assign(progress, { done: true, result });
     res.json(result);
     // ปิดแท็บที่กรอกค้างครึ่งทาง ใน 1 นาที (ให้ดู error ก่อน) — ใบเก่าในคิวยังคงไว้ครบ · โควต้าไม่พอ = ปิดเลย (ไม่มีอะไรให้ดู)
-    if (tab?.browser) setTimeout(() => tab.browser.close().catch(() => {}), e.quota ? 0 : 60000);
+    if (tab?.browser) setTimeout(() => tab.browser.close().catch(() => {}), e.quota || e.mismatch ? 0 : 60000);
   } finally {
     running = false;
     // เขียน timing ท้ายสุด (ครอบทั้งสำเร็จ/พลาด) — total นับจาก params เผื่อ fail กลางคัน

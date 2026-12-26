@@ -5,6 +5,7 @@ const path = require('path');
 const { PARK, VEHICLE_TYPES, TRAVELER_TYPES } = require('./config');
 const { pickDate } = require('./datepicker');
 const { thaiNames, interNames } = require('./names');
+const { inFindVm, inFastTravelers, inCheckBooked, fastError } = require('./fast-fill');
 
 const STATE_PATH = path.join(__dirname, '..', 'auth', 'storageState.json');
 const SHOT = (n) => path.join(__dirname, '..', 'auth', n);
@@ -398,11 +399,11 @@ async function warmTab(date, opts = {}) {
 /**
  * fillBooking(page, params, opts) — Phase B "กรอกจริง" บน page ที่ warm มาแล้ว (เลือกวันเสร็จ)
  * params = { timeSlot, vehicles:[{match,plate}], travelers:[{match,nationality,count}] }
- * opts   = { dryRun=false, log=console.log }
- * คืน { ok, total, screenshot } — ไม่ปิด browser ถ้าสำเร็จ (ให้พี่วินตรวจ+จ่ายต่อ)
+ * opts   = { dryRun=false, log=console.log, slow=false (true = ทางเดิม ไม่ใช้ทางด่วน) }
+ * คืน { ok, total, screenshot, fast } — ไม่ปิด browser ถ้าสำเร็จ (ให้พี่วินตรวจ+จ่ายต่อ)
  */
 async function fillBooking(page, params, opts = {}) {
-  const { dryRun = false, log = console.log, timing = null, onProgress = null } = opts;
+  const { dryRun = false, log = console.log, timing = null, onProgress = null, slow = false } = opts;
   // ห่อ step วัดเวลา — ไม่ส่ง timing = เรียก fn ตรงๆ (no-op, ไม่กระทบ path อื่น/เทส)
   const T = (step, idx, fn) => (timing ? timing.wrap(step, idx, fn) : fn());
   // รายงานความคืบหน้าให้ server → หน้ากากโชว์ "คนที่ 3/7" + รีเซ็ต watchdog กันโดนตัดตอนกลุ่มใหญ่
@@ -487,7 +488,20 @@ async function fillBooking(page, params, opts = {}) {
       if (!(st.t && st.n && st.name)) throw new Error(`กรอกผู้เดินทางคนที่ ${i + 1} ไม่สำเร็จ — ระบบอาจช้า ลองกดใหม่นะคะ`);
     };
 
-    for (let i = 0; i < total; i++) {
+    // ทางด่วน: ทั้งกลุ่มในครั้งเดียว (src/fast-fill.js) — โครงหน้า DNP ไม่ตรงที่อ่านไว้ = ลูปทางเดิมข้างล่าง
+    const list = flat.map((t, i) => ({ match: t.match, nationality: t.nationality, name: names[i] }));
+    const vmOk = await page.evaluate(inFindVm).catch(() => false);
+    const fast = vmOk && !slow;
+    if (fast) {
+      prog({ current: 0, total, stage: 'traveler' });
+      const r = await T('fast_travelers', '', () => page.evaluate(inFastTravelers, { list, settleMs: ROW_SETTLE_MS })
+        .catch((e) => ({ error: e.message })));
+      if (r.quota) throw await quotaError(page, params, need, { short: 'day', account: null, left: null });
+      if (!r.ok) throw fastError(r.error);
+      log(`  Fast fill: ${total} travelers`);
+    }
+
+    for (let i = 0; i < total && !fast; i++) {
       prog({ current: i, total, stage: 'traveler' }); // เริ่มกรอกคนที่ i+1 (เสร็จแล้ว i คน)
       if (i > 0) {
         await T('add_traveler', i + 1, async () => {
@@ -522,7 +536,7 @@ async function fillBooking(page, params, opts = {}) {
       await T('reveal', '', () => revealWindow(page)); // เด้งหน้าต่างกลับมา (render ทำงาน) ก่อนถ่ายภาพ
       await T('screenshot', '', () => page.screenshot({ path: SHOT('shot-filled.png'), fullPage: true }));
       log('Saved screenshot: shot-filled.png');
-      return { ok: true, total, screenshot: SHOT('shot-filled.png'), dryRun: true };
+      return { ok: true, total, screenshot: SHOT('shot-filled.png'), dryRun: true, fast };
     }
 
     // 7) กด "ต่อไป" ไปหน้าสรุป แล้วหยุด (ให้พี่วินตรวจ+จ่ายเอง)
@@ -535,12 +549,22 @@ async function fillBooking(page, params, opts = {}) {
       .catch(() => { log('Summary checkout button not detected in 8s; capturing anyway.'); return false; });
     // DNP เช็คโควต้าซ้ำตอนกด "ต่อไป" — ไม่ไปหน้าสรุปเพราะโควต้า = เด้งถามเลื่อนวัน
     if (!reached && await quotaNotified(page)) throw await quotaError(page, params, need, { short: 'day', account: null, left: null });
+    if (!reached && fast) throw fastError('summary page not reached');
+    // เทียบคน/ประเภท/รถ/วัน/รอบ กับที่สั่ง (ทั้ง 2 ทาง) — เดิมถึงหน้าสรุป = สำเร็จ โดยไม่เคยเทียบ
+    const bad = reached ? await page.evaluate(inCheckBooked, { list, vehicles, date: params.date, timeSlot: params.timeSlot }).catch(() => null) : null;
+    if (bad) {
+      const err = fastError(`ยอดหน้าสรุปไม่ตรงกับที่สั่ง: ${bad} — ลองกดจองใหม่อีกครั้งนะคะ`);
+      err.fastRetry = fast;
+      err.mismatch = true;
+      throw err;
+    }
     await revealWindow(page); // เด้งหน้าต่างขึ้นมาให้พี่วินตรวจ+จ่าย (ก่อนถ่ายภาพ)
     await page.screenshot({ path: SHOT('shot-summary.png'), fullPage: true });
     log('Reached summary page (shot-summary.png). Please review and pay.');
 
-    return { ok: true, total, screenshot: SHOT('shot-summary.png') };
+    return { ok: true, total, screenshot: SHOT('shot-summary.png'), fast };
   } catch (err) {
+    if (err.fastRetry || err.mismatch) throw err; // จะกรอกใหม่ด้วยทางเดิม / ยอดผิด = ห้ามเด้งหน้าสรุปให้เผลอจ่าย
     if (err.quota) throw err; // โควต้าไม่พอ — หน้ากากเด้ง popup เอง ห้ามดึงหน้าต่าง DNP ขึ้นมาบัง
     await revealWindow(page).catch(() => {}); // เกิดข้อผิดพลาด — เด้งหน้าต่างให้พี่วินเห็นสถานะ
     await page.screenshot({ path: SHOT('shot-error.png'), fullPage: true }).catch(() => {});
@@ -561,6 +585,10 @@ async function runBooking(params, opts = {}) {
     const r = await fillBooking(warm.page, params, opts);
     return { ...r, browser: warm.browser, page: warm.page };
   } catch (err) {
+    if (err.fastRetry) { // เหมือน server: แท็บใหม่ + ทางเดิม 1 รอบ
+      await warm.browser.close().catch(() => {});
+      return runBooking(params, { ...opts, slow: true });
+    }
     err.browser = warm.browser; // ให้ caller ปิด browser ที่ค้าง (สคริปต์เทส/cold path)
     throw err;
   }

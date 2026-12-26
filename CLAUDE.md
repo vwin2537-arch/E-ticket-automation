@@ -76,7 +76,7 @@ session อยู่ได้นานเป็นปี (refresh_token) → **�
 - **ห้ามใช้ `browser.isConnected()` วัด "ปิดหน้าต่าง"** + prune ใบที่หลุดต้อง `browser.close()` (ไม่งั้น orphan กิน RAM) → `booking-rules.md`
 - **จองกลุ่มใหญ่ห้าม timeout ตายตัวครอบทั้งงาน** — ใช้ watchdog นับจาก progress ล่าสุด (`withStallGuard`) → `files.md`
 - **`revealWindow` ลำดับ minimize→normal→maximized + retry** · screenshot ต้องหลัง reveal · อย่าลองบล็อกรูป/minimize/headless handoff ซ้ำ → `window-hiding.md`
-- **DNP ล้างค่า row ใหม่ที่ ~1.53 วิหลังกด "เพิ่ม..."** — ใส่ก่อนนั้นหาย → `pickDirect` หลัง `ROW_SETTLE_MS` + `fixRow` → `speed.md`
+- **DNP ล้างค่า row ใหม่ที่ ~1.53 วิหลังกด "เพิ่ม..."** — ใส่ก่อนนั้นหาย → `pickDirect` หลัง `ROW_SETTLE_MS` + `fixRow` → `speed.md` · ทางด่วน (`src/fast-fill.js`) เพิ่มทั้งกลุ่มแล้วรอครั้งเดียว ทางเดิมเก็บไว้เป็นสำรอง ห้ามลบ
 - **`neterror` ≠ ออกจากระบบ** — อย่าบล็อกปุ่มจองตอนเน็ตวูบ → `network.md`
 - **แก้เรื่องเชื่อมต่อ/ใบรับรอง ต้องครบทุกจุดที่ `chromium.launch` (รวม `scripts/login.js`)** — `grep -rn chromium.launch` ทั้ง repo → `network.md`
 - **receipt-inject เป็นสำเนา** ของ `~/dnp-eticket-receipt` · Apps Script redeploy = New version ห้าม New deployment → `files.md`
