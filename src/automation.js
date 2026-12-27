@@ -5,7 +5,7 @@ const path = require('path');
 const { PARK, VEHICLE_TYPES, TRAVELER_TYPES } = require('./config');
 const { pickDate } = require('./datepicker');
 const { thaiNames, interNames } = require('./names');
-const { inFindVm, inFastTravelers, inCheckBooked, fastError } = require('./fast-fill');
+const { inFindVm, inFastTravelers, inCheckBooked, inShowSummary, fastError } = require('./fast-fill');
 
 const STATE_PATH = path.join(__dirname, '..', 'auth', 'storageState.json');
 const SHOT = (n) => path.join(__dirname, '..', 'auth', n);
@@ -558,6 +558,7 @@ async function fillBooking(page, params, opts = {}) {
       err.mismatch = true;
       throw err;
     }
+    await page.evaluate(inShowSummary).catch(() => {}); // ก่อนเด้งหน้าต่าง — เด้งขึ้นมาเห็นยอด+วิธีจ่ายเลย · เลื่อนไม่ได้ = เลื่อนเอง ไม่ล้มใบ
     await revealWindow(page); // เด้งหน้าต่างขึ้นมาให้พี่วินตรวจ+จ่าย (ก่อนถ่ายภาพ)
     await page.screenshot({ path: SHOT('shot-summary.png'), fullPage: true });
     log('Reached summary page (shot-summary.png). Please review and pay.');

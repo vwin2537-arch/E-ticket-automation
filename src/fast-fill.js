@@ -73,6 +73,12 @@ const inCheckBooked = ({ list, vehicles, date, timeSlot }) => {
     date && f.date !== date && 'วันที่', !String(timeSlot).startsWith(f.start_time || '-') && 'รอบเวลา'].filter(Boolean).join(', ') || null;
 };
 
+// กล่องยอด+วิธีจ่ายอยู่ขวาบน แต่กรอกกลุ่มใหญ่เสร็จจอค้างล่างสุด (48 คน = เลื่อนขึ้น ~7 หน้าจอ) → พาไปที่กล่อง · 96 = หัวเว็บ DNP 80 + เว้น 16
+const inShowSummary = () => {
+  const head = [...document.querySelectorAll('p')].find((p) => p.textContent.trim() === 'สรุปรายการสั่งซื้อ');
+  if (head) window.scrollTo(0, window.pageYOffset + head.getBoundingClientRect().top - 96);
+};
+
 // ทางด่วนพลาด → server เปิดแท็บใหม่แล้วกรอกด้วยทางเดิม 1 รอบ (แท็บนี้กรอกค้างครึ่งทาง ใช้ต่อไม่ได้)
 // ข้อความอังกฤษ: ลงแค่หน้าต่างดำ/server.log ไม่ถึงหน้ากาก
 function fastError(msg) {
@@ -81,4 +87,4 @@ function fastError(msg) {
   return err;
 }
 
-module.exports = { inFindVm, inFastTravelers, inCheckBooked, fastError };
+module.exports = { inFindVm, inFastTravelers, inCheckBooked, inShowSummary, fastError };

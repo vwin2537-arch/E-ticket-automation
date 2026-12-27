@@ -63,6 +63,7 @@ async function speed(n, cpu) {
   await Promise.all([true, false].map(async (slow) => { const t = await warm(browser, p, { cpu }); const x = await fill(t, p, slow); s[slow] = x.sec; check(!x.err && !await verify(t.page, p), `${n} คน ${slow ? 'เดิม' : 'ด่วน'} ${x.sec.toFixed(1)} วิ ${x.err ? x.err.message : ''}`); }));
   console.log(`   = เร็วขึ้น ${(s.true / s.false).toFixed(1)} เท่า`); await browser.close();
 }
+const inView = (page) => page.evaluate(() => { const g = (s, x) => [...document.querySelectorAll(s)].find((e) => e.textContent.trim() === x).getBoundingClientRect(); return { head: g('p', 'สรุปรายการสั่งซื้อ').top, checkout: g('button', 'เช็คเอาท์').bottom }; });
 async function cases() {
   const browser = await chromium.launch(), G = mk([[0, 3]]);
   const onNext = (t, js) => t.page.evaluate((js) => document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('button'); if (b && b.textContent.trim() === 'ต่อไป') new Function('v', js)(window.__qfVm); }, true), js);
@@ -75,6 +76,9 @@ async function cases() {
     'โควต้าเหลือ 3 กลุ่ม 5 → หยุดก่อนกรอกคน': async (say) => { const p = mk([[0, 5]]); const t = await warm(browser, p, { quota: 3 }); const x = await fill(t, p); say(x.err && x.err.quota && x.err.quota.short === 'day' && !x.err.fastRetry, x); },
     'โควต้าหมดระหว่างกรอก → ฟ้องโควต้า ไม่กรอกซ้ำ': async (say) => { const p = mk([[0, 20]]); const t = await warm(browser, p); t.page.evaluate(async () => { while (!window.__qfVm || window.__qfVm.reservation_travelers.length < 5) await new Promise((r) => setTimeout(r, 1)); window.__qfVm.quotaRemaining = 8; }).catch(() => {}); const x = await fill(t, p); say(x.err && x.err.quota && !x.err.fastRetry, x); },
     'เน็ตช้า 2.5 วิ + เครื่องช้า 6 เท่า': async (say) => { const p = mk([[0, 2], [2, 3]]); const t = await warm(browser, p, { latency: 2500, cpu: 6 }); const x = await fill(t, p); say(!x.err && x.fast && !await verify(t.page, p), x); },
+    'ถึงหน้าสรุป 48 คน → เห็นยอด+เช็คเอาท์เลย (จอเตี้ย 640 ก็เห็น)': async (say) => { const p = mk([[0, 48]]); const t = await warm(browser, p); const x = await fill(t, p); const v = await inView(t.page); say(!x.err && v.head >= 80 && v.checkout <= 640, x.err ? x : v); },
+    'ถึงหน้าสรุป 2 คน → เห็นยอด+เช็คเอาท์เลย': async (say) => { const p = mk([[0, 2]]); const t = await warm(browser, p); const x = await fill(t, p); const v = await inView(t.page); say(!x.err && v.head >= 80 && v.checkout <= 640, x.err ? x : v); },
+    'ถึงหน้าสรุป 6 คน ทางเดิม → เห็นยอด+เช็คเอาท์เลย': async (say) => { const p = mk([[0, 6]]); const t = await warm(browser, p); const x = await fill(t, p, true); const v = await inView(t.page); say(!x.err && v.head >= 80 && v.checkout <= 640, x.err ? x : v); },
     'โหมดทดสอบ (dryRun) → ครบแต่ไม่กดต่อไป': async (say) => { const t = await warm(browser, G); const r = await fillBooking(t.page, G, { log: () => {}, dryRun: true }).catch((err) => ({ err })); const v = await t.page.evaluate(() => [window.__qfVm.reservation_travelers.length, window.__qfVm.traveler_detail.traveler_code, window.__qfVm.isCreate]); say(r.ok && r.fast && v[0] === 2 && v[1] === 'T0' && v[2] === true, [r, v]); },
   };
   await pool(3, Object.entries(list).map(([n, fn]) => async () => { try { await fn((c, x) => { if (!check(!!c, n)) console.log('    ', x && x.err ? [x.err.message, x.err.fastRetry, x.err.mismatch] : JSON.stringify(x)); }); } catch (e) { check(false, `${n} — ${e.message.slice(0, 250)}`); } }));
